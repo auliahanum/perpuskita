@@ -3,10 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/book.dart';
-import '../models/borrowings.dart';
 import '../service/api_service.dart';
+import 'book_detail_screen.dart';
 import 'book_form_screen.dart';
-import 'reader_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -21,6 +20,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Timer? _debounce;
   String _query = '';
+  bool _milikSaya = false; // filter "Buku Saya"
   int _page = 1;
   int _total = 0;
   bool _hasMore = false;
@@ -64,7 +64,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     try {
-      final res = await ApiService.listBuku(q: _query, page: 1);
+      final res = await ApiService.listBuku(q: _query, page: 1, milikSaya: _milikSaya);
       if (!mounted || id != _requestId) return;
       setState(() {
         _books
@@ -90,7 +90,8 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() => _loadingMore = true);
 
     try {
-      final res = await ApiService.listBuku(q: _query, page: _page + 1);
+      final res = await ApiService.listBuku(
+          q: _query, page: _page + 1, milikSaya: _milikSaya);
       if (!mounted || id != _requestId) return;
       setState(() {
         _books.addAll(res.items);
@@ -136,186 +137,23 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _confirmDelete(Book b) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Hapus buku?'),
-        content: Text('"${b.judul}" akan dihapus permanen.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Hapus'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await ApiService.deleteBuku(b.id);
-      messenger.showSnackBar(
-          const SnackBar(content: Text('Buku berhasil dihapus')));
-      _load();
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(e.toString())));
-    }
+  Future<void> _hapus(Book b) async {
+    final deleted = await konfirmasiHapusBuku(context, b);
+    if (deleted && mounted) _load();
   }
 
-  /// Ambil ulang satu buku dan ganti di daftar (stok & status pinjam berubah).
-  Future<void> _refreshItem(int id) async {
-    try {
-      final baru = await ApiService.getBuku(id);
-      final i = _books.indexWhere((x) => x.id == id);
-      if (i >= 0 && mounted) setState(() => _books[i] = baru);
-    } catch (_) {
-      // gagal menyegarkan satu item tidak fatal
-    }
-  }
-
-  void _baca(Book b) {
-    Navigator.push(
+  Future<void> _bukaDetail(Book b) async {
+    final changed = await Navigator.push<bool>(
       context,
-      MaterialPageRoute(
-        builder: (_) => ReaderScreen(bukuId: b.id, judul: b.judul),
-      ),
+      MaterialPageRoute(builder: (_) => BookDetailScreen(bukuId: b.id)),
     );
+    if (changed == true && mounted) _load();
   }
 
-  Future<void> _pinjam(Book b) async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      final p = await ApiService.pinjamBuku(b.id);
-      messenger.showSnackBar(SnackBar(
-        content: Text(
-            'Berhasil meminjam "${b.judul}". Kembalikan sebelum ${formatTanggal(p.jatuhTempo)}.'),
-      ));
-      await _refreshItem(b.id);
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(e.toString())));
-      await _refreshItem(b.id); // stok mungkin berubah oleh pengguna lain
-    }
-  }
-
-  Future<void> _kembalikan(Book b) async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await ApiService.kembalikanBuku(b.peminjamanAktifId!);
-      messenger.showSnackBar(
-          SnackBar(content: Text('"${b.judul}" berhasil dikembalikan')));
-      await _refreshItem(b.id);
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(e.toString())));
-      await _refreshItem(b.id);
-    }
-  }
-
-  void _detail(Book b) {
-    final milikSaya = b.userId == ApiService.currentUser?.id;
-
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(b.judul,
-                style: Theme.of(ctx)
-                    .textTheme
-                    .titleLarge
-                    ?.copyWith(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            Text('Penulis   : ${b.penulis}'),
-            Text('Tahun      : ${b.tahunTerbit}'),
-            Text('Stok         : ${b.stok}'
-                '${b.tersedia ? "" : " (habis)"}'),
-            const SizedBox(height: 20),
-            if (b.punyaIsi && (b.sedangDipinjam || milikSaya)) ...[
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  icon: const Icon(Icons.chrome_reader_mode),
-                  label: const Text('Baca Buku'),
-                  onPressed: () {
-                    Navigator.pop(ctx);
-                    _baca(b);
-                  },
-                ),
-              ),
-              const SizedBox(height: 12),
-            ] else if (b.punyaIsi) ...[
-              const Padding(
-                padding: EdgeInsets.only(bottom: 12),
-                child: Text(
-                  'Pinjam buku ini untuk bisa membacanya.',
-                  style: TextStyle(color: Colors.grey),
-                ),
-              ),
-            ],
-            SizedBox(
-              width: double.infinity,
-              child: b.sedangDipinjam
-                  ? FilledButton.icon(
-                      icon: const Icon(Icons.undo),
-                      label: const Text('Kembalikan Buku'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _kembalikan(b);
-                      },
-                    )
-                  : FilledButton.icon(
-                      icon: const Icon(Icons.bookmark_add),
-                      label: Text(b.tersedia ? 'Pinjam Buku' : 'Stok habis'),
-                      onPressed: b.tersedia
-                          ? () {
-                              Navigator.pop(ctx);
-                              _pinjam(b);
-                            }
-                          : null,
-                    ),
-            ),
-            if (milikSaya) ...[
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.delete_outline, color: Colors.red),
-                      label: const Text('Hapus',
-                          style: TextStyle(color: Colors.red)),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _confirmDelete(b);
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.edit),
-                      label: const Text('Ubah'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _openForm(b);
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
+  void _setFilter(bool milikSaya) {
+    if (_milikSaya == milikSaya) return;
+    setState(() => _milikSaya = milikSaya);
+    _load();
   }
 
   Widget _buildList() {
@@ -353,9 +191,14 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             const SizedBox(height: 120),
             Center(
-              child: Text(_query.isEmpty
-                  ? 'Belum ada buku.\nTekan + untuk menambah.'
-                  : 'Buku tidak ditemukan'),
+              child: Text(
+                _query.isNotEmpty
+                    ? 'Buku tidak ditemukan'
+                    : (_milikSaya
+                        ? 'Kamu belum menambahkan buku.\nTekan "Tambah Buku" untuk mulai.'
+                        : 'Belum ada buku.\nTekan "Tambah Buku" untuk menambah.'),
+                textAlign: TextAlign.center,
+              ),
             ),
           ],
         ),
@@ -377,25 +220,88 @@ class _HomeScreenState extends State<HomeScreen> {
             );
           }
           final b = _books[i];
+          final milik = b.userId == ApiService.currentUser?.id;
           return Card(
-            child: ListTile(
-              onTap: () => _detail(b),
-              leading: Container(
-                width: 44,
-                height: 56,
-                decoration: BoxDecoration(
-                  color: b.warna,
-                  borderRadius: BorderRadius.circular(6),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => _bukaDetail(b),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 56,
+                      decoration: BoxDecoration(
+                        color: b.warna,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Icon(Icons.menu_book, color: Colors.white),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(b.judul,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w600, fontSize: 15)),
+                          const SizedBox(height: 2),
+                          Text('${b.penulis} • ${b.tahunTerbit}',
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              Chip(
+                                label: Text(b.sedangDipinjam
+                                    ? 'Anda pinjam'
+                                    : (b.tersedia
+                                        ? 'Stok ${b.stok}'
+                                        : 'Habis')),
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                              ),
+                              if (milik)
+                                const Chip(
+                                  avatar: Icon(Icons.person, size: 14),
+                                  label: Text('Buku saya'),
+                                  visualDensity: VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    // Tombol Ubah & Hapus langsung terlihat untuk buku milik sendiri.
+                    if (milik)
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Ubah',
+                            icon: const Icon(Icons.edit_outlined),
+                            onPressed: () => _openForm(b),
+                          ),
+                          IconButton(
+                            tooltip: 'Hapus',
+                            icon: const Icon(Icons.delete_outline,
+                                color: Colors.red),
+                            onPressed: () => _hapus(b),
+                          ),
+                        ],
+                      )
+                    else
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 12),
+                        child: Icon(Icons.chevron_right, color: Colors.grey),
+                      ),
+                  ],
                 ),
-                child: const Icon(Icons.menu_book, color: Colors.white),
-              ),
-              title: Text(b.judul, maxLines: 2, overflow: TextOverflow.ellipsis),
-              subtitle: Text('${b.penulis} • ${b.tahunTerbit}'),
-              trailing: Chip(
-                label: Text(b.sedangDipinjam
-                    ? 'Anda pinjam'
-                    : (b.tersedia ? 'Stok ${b.stok}' : 'Habis')),
-                visualDensity: VisualDensity.compact,
               ),
             ),
           );
@@ -459,9 +365,27 @@ class _HomeScreenState extends State<HomeScreen> {
               onChanged: _onSearchChanged,
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: const Text('Semua buku'),
+                  selected: !_milikSaya,
+                  onSelected: (_) => _setFilter(false),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('Buku saya'),
+                  selected: _milikSaya,
+                  onSelected: (_) => _setFilter(true),
+                ),
+              ],
+            ),
+          ),
           if (!_loading && _error == null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text('$_total buku',

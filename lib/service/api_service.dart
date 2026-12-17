@@ -187,13 +187,16 @@ static const String baseUrl = String.fromEnvironment(
 
   // --------------------------------------------------------------- buku
 
+  /// [milikSaya] true = hanya buku yang ditambahkan pengguna yang login.
   static Future<BookPage> listBuku({
     String q = '',
     int page = 1,
     int limit = 10,
+    bool milikSaya = false,
   }) async {
     final result = await _request('GET', '/api/buku', query: {
       if (q.trim().isNotEmpty) 'q': q.trim(),
+      if (milikSaya) 'milik': 'saya',
       'page': '$page',
       'limit': '$limit',
     });
